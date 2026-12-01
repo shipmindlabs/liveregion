@@ -230,3 +230,153 @@ test("a changed clearAfterMs keeps the queue and applies from the next drain", (
     .filter((text, index, all) => text !== all[index - 1]);
   assert.deepEqual(shown, ["A", "B", "C", ""], "all three painted once each, in order");
 });
+
+// A message that brought its own hold does not take the queue's at all, so a
+// changed clearAfterMs reaches the messages that have none and no others.
+test("a changed clearAfterMs leaves a message's own hold alone", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest();
+
+  driver.announce("Long", { holdMs: 2000 });
+  driver.announce("Saved");
+
+  t.mock.timers.tick(500);
+  driver.setClearAfterMs(100);
+
+  t.mock.timers.tick(1499);
+  assert.deepEqual(regions(), ["Long", ""], "its own 2000 ms, whatever the queue's is now");
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["Saved", ""], "replaced at 2000 ms");
+
+  t.mock.timers.tick(99);
+  assert.deepEqual(regions(), ["Saved", ""]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["", ""], "and the one with no own hold takes the new 100");
+});
+
+test("an assertive message keeps its own hold when it overtakes", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest();
+
+  driver.announce("A");
+  driver.announce("B");
+  driver.announce("Payment declined", { politeness: "assertive", holdMs: 2000 });
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", "Payment declined"], "ahead of the waiting polite one");
+
+  t.mock.timers.tick(1999);
+  assert.deepEqual(regions(), ["", "Payment declined"], "for the 2000 ms it asked for");
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["B", ""], "and then the polite one it overtook");
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
+});
+
+test("a hold no timer can keep is refused mid-drain, without disturbing it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest();
+
+  driver.announce("A");
+  assert.throws(() => driver.announce("Saved", { holdMs: 0 }), RangeError);
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""], "A kept its hold, and nothing was queued behind it");
+
+  driver.announce("Saved");
+  assert.deepEqual(regions(), ["Saved", ""], "and the driver takes messages again");
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
+});
+
+test("a refused clearAfterMs leaves the drains on the hold in use", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest({ clearAfterMs: 500 });
+
+  driver.announce("A");
+  driver.announce("B");
+  assert.throws(() => driver.setClearAfterMs(Infinity), RangeError);
+
+  t.mock.timers.tick(500);
+  assert.deepEqual(regions(), ["B", ""], "A still held its 500 ms");
+  t.mock.timers.tick(500);
+  assert.deepEqual(regions(), ["", ""], "and B the same, not a hold a timer cannot keep");
+});
+
+// Being queued is not being delivered: the report follows the region.
+test("each message is reported once, as the region starts showing it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const delivered: string[] = [];
+  const { driver, regions } = driverUnderTest({
+    onDeliver: (a) => delivered.push(a.message),
+  });
+
+  driver.announce("A");
+  driver.announce("B");
+  assert.deepEqual(delivered, ["A"], "B is queued, which is not delivered");
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["B", ""]);
+  assert.deepEqual(delivered, ["A", "B"]);
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
+  assert.deepEqual(delivered, ["A", "B"], "the blank that drains the queue is no message");
+});
+
+test("a message cleared before its turn is never reported", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const delivered: string[] = [];
+  const { driver } = driverUnderTest({ onDeliver: (a) => delivered.push(a.message) });
+
+  driver.announce("A");
+  driver.announce("B");
+  t.mock.timers.tick(500);
+  driver.clear();
+
+  t.mock.timers.tick(5000);
+  assert.deepEqual(delivered, ["A"], "B was dropped with the drain that would have shown it");
+});
+
+test("a stopped driver reports nothing until it is started again", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const delivered: string[] = [];
+  const { driver } = driverUnderTest({ onDeliver: (a) => delivered.push(a.message) });
+
+  driver.announce("A");
+  driver.stop();
+  driver.announce("B");
+
+  t.mock.timers.tick(10000);
+  assert.deepEqual(delivered, ["A"], "nothing drains, so nothing becomes current");
+
+  driver.start();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(delivered, ["A", "B"], "and what waited through the stop is reported");
+});
+
+test("a throwing onDeliver does not stall the drain", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const scheduled: Array<() => void> = [];
+  t.mock.method(globalThis, "queueMicrotask", (callback: () => void) => {
+    scheduled.push(callback);
+  });
+
+  const { driver, regions } = driverUnderTest({
+    onDeliver: () => {
+      throw new Error("the logger is broken");
+    },
+  });
+
+  driver.announce("A");
+  driver.announce("B");
+  assert.deepEqual(regions(), ["A", ""], "the region shows it either way");
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["B", ""], "the drain after a failed report still arms");
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
+
+  assert.equal(scheduled.length, 2, "one rethrow per failed report, handed to the host");
+});

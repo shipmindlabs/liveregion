@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { Announcer, MAX_CLEAR_MS, useAnnouncer, VISUALLY_HIDDEN } from "../src/index.ts";
+import {
+  Announcer,
+  MAX_CLEAR_MS,
+  useAnnouncer,
+  VISUALLY_HIDDEN,
+  type Announcement,
+} from "../src/index.ts";
 
 // Two messages written in the same frame become one: the region's text is
 // replaced, and the reader announces what it finds, which is the second.
@@ -125,6 +131,59 @@ test("each announcement is reported once, as it becomes current", () => {
   assert.deepEqual(log, ["A", "B"], "C never became current, so it was never heard");
 });
 
+// Delivery order is not arrival order: an assertive message overtakes the
+// polite ones waiting, and the reports follow the region, not the calls.
+test("onDeliver reports the order the messages were delivered in", () => {
+  const log: string[] = [];
+  const announcer = new Announcer({ onDeliver: (a) => log.push(a.message) });
+
+  announcer.announce("A").announce("B");
+  announcer.announce("X", "assertive");
+  announcer.advance();
+  announcer.advance();
+  assert.deepEqual(log, ["A", "X", "B"]);
+
+  announcer.advance();
+  assert.deepEqual(log, ["A", "X", "B"], "a drained queue reports no empty announcement");
+});
+
+test("a message never queued or never current is never reported", () => {
+  const log: string[] = [];
+  const announcer = new Announcer({ onDeliver: (a) => log.push(a.message) });
+
+  announcer.announce("   ");
+  assert.deepEqual(log, [], "a blank message is not an announcement");
+
+  announcer.announce("A").announce("B");
+  announcer.clear();
+  announcer.announce("C");
+  assert.deepEqual(log, ["A", "C"], "B was dropped, and C became current at once");
+});
+
+test("the announcement reported is the one the region shows", () => {
+  const delivered: Announcement[] = [];
+  const announcer = new Announcer({ onDeliver: (a) => delivered.push(a) });
+
+  announcer.announce("3 results");
+  announcer.announce("3 results", { holdMs: 2000 });
+  announcer.advance();
+
+  assert.deepEqual(
+    delivered.map((a) => a.message),
+    ["3 results", "3 results"],
+  );
+  assert.deepEqual(
+    delivered.map((a) => a.text),
+    ["3 results", "3 results\u200b"],
+    "the distinct text, not the message, is what reached the DOM",
+  );
+  assert.deepEqual(
+    delivered.map((a) => a.holdMs),
+    [undefined, 2000],
+    "and the hold it was given",
+  );
+});
+
 test("a throwing onDeliver does not stall the queue", (t) => {
   const scheduled: Array<() => void> = [];
   t.mock.method(globalThis, "queueMicrotask", (callback: () => void) => {
@@ -148,6 +207,27 @@ test("a throwing onDeliver does not stall the queue", (t) => {
     (error: unknown) => error === failure,
     "the host sees the original error, unhandled",
   );
+});
+
+test("reporting carries on after a report that threw", (t) => {
+  const scheduled: Array<() => void> = [];
+  t.mock.method(globalThis, "queueMicrotask", (callback: () => void) => {
+    scheduled.push(callback);
+  });
+
+  const log: string[] = [];
+  const announcer = new Announcer({
+    onDeliver: (a) => {
+      log.push(a.message);
+      if (a.message === "A") throw new Error("the logger is broken");
+    },
+  });
+
+  announcer.announce("A").announce("B");
+  announcer.advance();
+
+  assert.deepEqual(log, ["A", "B"], "one broken report is not the end of reporting");
+  assert.equal(scheduled.length, 1, "and only the failed one is rethrown");
 });
 
 // One hold does not fit both "Saved" and a three-sentence error.
@@ -201,6 +281,16 @@ test("the per-message holds a timer can keep are accepted, up to the edge", () =
 
   assert.equal(announcer.current?.holdMs, 1);
   assert.equal(announcer.waiting[0]?.holdMs, MAX_CLEAR_MS);
+});
+
+test("a refused per-message hold leaves what is queued alone", () => {
+  const announcer = new Announcer();
+  announcer.announce("Saved");
+
+  assert.throws(() => announcer.announce("Payment declined", { holdMs: 0 }), RangeError);
+
+  assert.equal(announcer.current?.message, "Saved", "what is showing is untouched");
+  assert.deepEqual(announcer.waiting, [], "and the refused message is nowhere");
 });
 
 // NaN, zero and negative delays reach setTimeout as zero, and a delay above
