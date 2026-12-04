@@ -105,6 +105,30 @@ queue's `clearAfterMs` again. The same bounds and the same `RangeError` apply �
 a finite 1 to `MAX_CLEAR_MS`, refused where the value is given — so a `holdMs`
 of zero throws rather than clearing the region in the same tick.
 
+## A status that supersedes itself
+
+A counter that announces on every step queues every step. Ten of them at a
+one-second hold is ten seconds of history, and the number the user hears last is
+the number that was true ten seconds ago. A message may name a slot it replaces:
+
+```tsx
+announce(`${done} of ${total} uploaded`, { replaces: "upload" });
+```
+
+The message waiting under the same key and politeness is dropped and the newer
+one takes the position that one already held, so there is at most one waiting
+message per key and it carries the latest value. Keeping the position is what
+keeps the order: the messages queued around the slot hear a fresher number in
+its place, never a later one.
+
+What is already showing is not a slot. A message in the region keeps its hold,
+and the next one under the same key waits behind it as usual — the user hears
+the value that was true when the announcement started, and then the newest.
+
+The key is per message and there is no default, because most messages are not a
+slot: *Saved* and *Payment declined* are both worth hearing, where *3 of 10* is
+only worth hearing once it is *10 of 10*.
+
 ## What was actually announced
 
 The library logs nothing of its own. `onDeliver` is called with each
@@ -165,7 +189,8 @@ once a message has been handed to `announce`, within one queue.
 **Order.** Messages are first-in-first-out within a politeness. An assertive
 message is placed after the last waiting assertive one and ahead of every
 waiting polite one, so the polite ones keep their order among themselves and
-only wait longer.
+only wait longer. A message that takes a slot takes that slot's place in the
+order rather than the end of the queue.
 
 **Hold.** The message showing in a region is never cut short. A later announce
 waits, however many arrive and whatever their politeness, and a changed
@@ -185,12 +210,14 @@ that is when its text reaches the region and when `onDeliver` is called with it,
 once per message, in delivery order. Being queued is not being delivered, and a
 message still waiting has no guarantee beyond its place in the order.
 
-**Dropped.** A queued message is dropped in exactly two ways: `clear()`, which
-drops both the waiting messages and the showing one, and unmounting the
-component that called `useAnnouncer` or the `AnnouncerProvider` that owns the
-queue, which takes the queue with whatever is still in it. Nothing else drops a
-message — not a re-render, not a changed option, not an effect that runs twice,
-and not an `onDeliver` that throws.
+**Dropped.** A queued message is dropped in exactly three ways, each of them
+asked for: `clear()`, which drops both the waiting messages and the showing one;
+unmounting the component that called `useAnnouncer` or the `AnnouncerProvider`
+that owns the queue, which takes the queue with whatever is still in it; and a
+newer message naming the same `replaces` key at the same politeness, which takes
+the waiting one's place. Nothing else drops a message — not a re-render, not a
+changed option, not an effect that runs twice, and not an `onDeliver` that
+throws.
 
 The regions exist to meet WCAG 2.2 success criterion 4.1.3 Status Messages
 (Level AA): a status shown without moving focus has to be available to
@@ -222,10 +249,10 @@ needs to hear.
 
 | | |
 |---|---|
-| Core | ordered queue, no merging, repeated messages made distinct, per-message politeness, assertive ahead of the waiting polite ones, trimming, clearing, a hold checked against what a timer can keep, a per-message hold within the same bounds |
+| Core | ordered queue, no merging, repeated messages made distinct, per-message politeness, assertive ahead of the waiting polite ones, trimming, clearing, a hold checked against what a timer can keep, a per-message hold within the same bounds, a waiting status superseded by a newer one under the same key |
 | React | `useAnnouncer` with both regions, `AnnouncerProvider` and `useAnnounce` for one queue per page, a timer that drains the queue with each message's own hold, a drain that survives a re-run of the effect, one queue across a changed option |
 | Debug | the library logs nothing itself; `onDeliver` reports each announcement once, as it becomes current, which is where to log |
-| Docs | the delivery contract: order, hold, what counts as delivered, and the two ways a queued message is dropped |
+| Docs | the delivery contract: order, hold, what counts as delivered, and the three ways a queued message is dropped |
 | Not yet | route-change announcements |
 
 The queue is a plain class with no timers of its own, which is why the awkward

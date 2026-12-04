@@ -29,6 +29,8 @@ export type Announcement = {
   readonly id: number;
   /** This message's own hold, or undefined for the queue's `clearAfterMs`. */
   readonly holdMs?: number;
+  /** The slot this message was queued under, if any; see `replaces`. */
+  readonly replaces?: string;
 };
 
 export type AnnounceOptions = {
@@ -42,6 +44,16 @@ export type AnnounceOptions = {
    * `MAX_CLEAR_MS`; anything else is a `RangeError`.
    */
   readonly holdMs?: number;
+  /**
+   * A slot this message replaces: the message still waiting under the same key
+   * and politeness is dropped, and this one takes the position that one held.
+   *
+   * For a status that supersedes itself — a progress counter, a result count —
+   * where the latest value is the only one worth hearing and the values behind
+   * it are history. A message already showing is not a slot: it keeps its hold,
+   * and this one waits behind it as usual.
+   */
+  readonly replaces?: string;
 };
 
 export type QueueOptions = {
@@ -117,8 +129,8 @@ function checkHold(option: string, ms: number): number {
  * behind them.
  *
  * The contract this makes to a caller — the order, the hold, what counts as
- * delivered and the two ways a queued message is dropped — is the Delivery
- * section of the README.
+ * delivered and the ways a queued message is dropped — is the Delivery section
+ * of the README.
  */
 export class Announcer {
   #queue: Announcement[] = [];
@@ -170,9 +182,13 @@ export class Announcer {
    * queued: clearing the region is what `advance` does, and announcing nothing
    * is not a thing a user can hear.
    *
-   * The second argument is a politeness, or an object carrying a politeness and
-   * a `holdMs` for this message alone — bounded like the queue default, and
-   * refused here rather than at the timer.
+   * The second argument is a politeness, or an object carrying a politeness, a
+   * `holdMs` for this message alone — bounded like the queue default, and
+   * refused here rather than at the timer — and a `replaces` key.
+   *
+   * A message with a `replaces` key takes the place of the one still waiting
+   * under the same key and politeness, keeping that one's position, so a status
+   * that supersedes itself leaves one waiting message rather than a history.
    *
    * An assertive message goes after the last waiting assertive one and ahead of
    * every waiting polite one; polite messages stay first-in-first-out. What is
@@ -185,6 +201,7 @@ export class Announcer {
     const politeness = settings.politeness ?? "polite";
     const holdMs =
       settings.holdMs === undefined ? undefined : checkHold("holdMs", settings.holdMs);
+    const replaces = settings.replaces;
 
     const trimmed = message.trim();
     if (trimmed === "") return this;
@@ -195,7 +212,23 @@ export class Announcer {
       text: this.#distinct(trimmed, politeness),
       id: ++this.#counter,
       holdMs,
+      replaces,
     };
+
+    // A newer value for a slot nobody has heard yet: the waiting one is
+    // history. Taking its position rather than the end of the queue is what
+    // keeps the slot's place in the order, so the messages around it only ever
+    // hear a fresher number, never a later one.
+    const slot =
+      replaces === undefined
+        ? -1
+        : this.#queue.findIndex(
+            (a) => a.replaces === replaces && a.politeness === politeness,
+          );
+    if (slot !== -1) {
+      this.#queue[slot] = announcement;
+      return this;
+    }
 
     if (politeness === "assertive") {
       const firstPolite = this.#queue.findIndex((a) => a.politeness === "polite");

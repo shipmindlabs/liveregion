@@ -293,6 +293,116 @@ test("a refused per-message hold leaves what is queued alone", () => {
   assert.deepEqual(announcer.waiting, [], "and the refused message is nowhere");
 });
 
+// A counter that announces every step queues every step, and the number read
+// out last is the number that was true ten holds ago.
+test("a newer message takes the place of the one waiting under its key", () => {
+  const announcer = new Announcer();
+  announcer.announce("Uploading");
+  announcer.announce("1 of 10 uploaded", { replaces: "upload" });
+  announcer.announce("2 of 10 uploaded", { replaces: "upload" });
+  announcer.announce("3 of 10 uploaded", { replaces: "upload" });
+
+  assert.equal(announcer.current?.message, "Uploading");
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["3 of 10 uploaded"],
+    "one waiting message per key, holding the latest value",
+  );
+});
+
+test("a replaced slot keeps the position it was queued in", () => {
+  const announcer = new Announcer();
+  announcer.announce("Holding");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("Saved");
+  announcer.announce("2 of 2 uploaded", { replaces: "upload" });
+
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["2 of 2 uploaded", "Saved"],
+    "a fresher value, not a later place in the order",
+  );
+});
+
+test("what is already showing is not a slot", () => {
+  const announcer = new Announcer();
+  announcer.announce("1 of 3 uploaded", { replaces: "upload" });
+  announcer.announce("2 of 3 uploaded", { replaces: "upload" });
+
+  assert.equal(announcer.current?.message, "1 of 3 uploaded", "it keeps its hold");
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["2 of 3 uploaded"],
+  );
+
+  announcer.announce("3 of 3 uploaded", { replaces: "upload" });
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["3 of 3 uploaded"],
+    "and the one waiting behind it is the slot",
+  );
+});
+
+test("a key does not reach another key, or a message without one", () => {
+  const announcer = new Announcer();
+  announcer.announce("Holding");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("3 results", { replaces: "filter" });
+  announcer.announce("1 of 2 uploaded");
+  announcer.announce("2 of 2 uploaded", { replaces: "upload" });
+
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["2 of 2 uploaded", "3 results", "1 of 2 uploaded"],
+  );
+});
+
+// The two regions are read independently, so an alert and a status under one
+// name are two things to hear, not one superseding the other.
+test("a slot is per politeness as well as per key", () => {
+  const announcer = new Announcer();
+  announcer.announce("Holding");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("Upload failed", { politeness: "assertive", replaces: "upload" });
+
+  assert.deepEqual(
+    announcer.waiting.map((a) => [a.politeness, a.message]),
+    [
+      ["assertive", "Upload failed"],
+      ["polite", "1 of 2 uploaded"],
+    ],
+  );
+});
+
+test("a replaced message is never reported as delivered", () => {
+  const log: string[] = [];
+  const announcer = new Announcer({ onDeliver: (a) => log.push(a.message) });
+
+  announcer.announce("Uploading");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("2 of 2 uploaded", { replaces: "upload" });
+  announcer.advance();
+  announcer.advance();
+
+  assert.deepEqual(
+    log,
+    ["Uploading", "2 of 2 uploaded"],
+    "the first value never became current, so nobody heard it",
+  );
+});
+
+test("the message that takes a slot brings its own hold with it", () => {
+  const announcer = new Announcer();
+  announcer.announce("Holding");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("2 of 2 uploaded", { replaces: "upload", holdMs: 2000 });
+
+  assert.deepEqual(
+    announcer.waiting.map((a) => [a.message, a.holdMs]),
+    [["2 of 2 uploaded", 2000]],
+  );
+});
+
 // NaN, zero and negative delays reach setTimeout as zero, and a delay above
 // 2^31-1 overflows and fires at once - so Infinity, written to mean "never
 // clear", would empty the region before a reader gets to it.
