@@ -107,11 +107,65 @@ test("two providers side by side are two queues", () => {
   assert.equal(occurrences(html, /aria-live="assertive"/g), 2);
 });
 
+// Context reaches a subtree, not a page: a component beside the provider is not
+// below it, and announcing there would announce into nothing.
+test("a consumer beside the provider is not below it", () => {
+  assert.throws(
+    () =>
+      renderToStaticMarkup(
+        createElement(
+          "div",
+          null,
+          createElement(AnnouncerProvider, null),
+          createElement(Consumer),
+        ),
+      ),
+    /AnnouncerProvider/,
+  );
+});
+
+// The regions come last so that the markup a caller wrote keeps its own order,
+// and a provider with nothing in it is still the pair of regions a page needs.
+test("the regions are rendered after the children", () => {
+  const html = renderToStaticMarkup(
+    createElement(AnnouncerProvider, null, createElement(Consumer)),
+  );
+
+  assert.ok(
+    html.indexOf("<button") < html.indexOf('aria-live="polite"'),
+    "the children come first",
+  );
+
+  const empty = renderToStaticMarkup(createElement(AnnouncerProvider, null));
+  assert.equal(occurrences(empty, /aria-live="polite"/g), 1);
+  assert.equal(occurrences(empty, /aria-live="assertive"/g), 1);
+});
+
 test("the provider refuses an impossible hold at render", () => {
   assert.throws(
     () =>
       renderToStaticMarkup(
         createElement(AnnouncerProvider, { clearAfterMs: 0 }, createElement(Consumer)),
+      ),
+    RangeError,
+  );
+});
+
+// A nested provider's options are ignored, which is not the same as unread: a
+// hold no timer can keep is still refused where it was written.
+test("a nested provider refuses an impossible hold where it is given", () => {
+  assert.throws(
+    () =>
+      renderToStaticMarkup(
+        createElement(
+          AnnouncerProvider,
+          null,
+          createElement(
+            AnnouncerProvider,
+            { clearAfterMs: Infinity },
+            createElement(Consumer),
+          ),
+        ),
       ),
     RangeError,
   );

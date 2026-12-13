@@ -68,6 +68,27 @@ test("a message with its own hold keeps the region for exactly that long", (t) =
   );
 });
 
+// The shortest hold the bounds accept is still one a timer keeps: the drain it
+// arms has to reach the next message rather than the same tick's end.
+test("the shortest hold a timer can keep still drains in order", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, painted, regions } = driverUnderTest({ clearAfterMs: 1 });
+
+  driver.announce("A", { holdMs: 1 });
+  driver.announce("B");
+  assert.deepEqual(regions(), ["A", ""]);
+
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["B", ""]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["", ""]);
+
+  const shown = painted
+    .map(([polite]) => polite)
+    .filter((text, index, all) => text !== all[index - 1]);
+  assert.deepEqual(shown, ["A", "B", ""], "once each, in order");
+});
+
 // Resetting the timer on every announce would let a steady stream of messages
 // keep the current one on screen for ever while the queue starves behind it.
 test("a stream of announces cannot extend the hold on what is showing", (t) => {
@@ -134,6 +155,28 @@ test("a message after a blank announce still gets its full hold", (t) => {
   assert.deepEqual(regions(), ["", ""], "cleared at 1900 ms, a full hold after it arrived");
 });
 
+// The other way round: a blank arriving mid-hold must leave the running drain
+// alone, which it would not if it cancelled or re-armed one.
+test("a blank announce during a hold neither clears it nor shortens it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, painted, regions } = driverUnderTest();
+
+  driver.announce("Saved");
+  t.mock.timers.tick(500);
+  driver.announce("   ");
+  assert.deepEqual(regions(), ["Saved", ""], "the region still shows the real message");
+
+  t.mock.timers.tick(499);
+  assert.deepEqual(regions(), ["Saved", ""]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["", ""], "cleared at 1000 ms, its own full hold");
+
+  const shown = painted
+    .map(([polite]) => polite)
+    .filter((text, index, all) => text !== all[index - 1]);
+  assert.deepEqual(shown, ["Saved", ""], "and the blank is no message of its own");
+});
+
 test("clear blanks both regions and cancels the armed drain", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { driver, painted, regions } = driverUnderTest();
@@ -164,6 +207,28 @@ test("a stopped drain is forgotten, so start arms a new one", (t) => {
   assert.deepEqual(regions(), ["", "B"], "the queue moves on after an effect re-run");
 });
 
+// A re-run of the effect can start a driver that is already draining, so start
+// has to be a no-op there rather than a second drain on the same message.
+test("start on a driver that is already draining arms nothing more", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, painted, regions } = driverUnderTest();
+
+  driver.announce("A");
+  driver.announce("B");
+  driver.start();
+  driver.start();
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["B", ""], "one drain fired, not three");
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
+
+  const shown = painted
+    .map(([polite]) => polite)
+    .filter((text, index, all) => text !== all[index - 1]);
+  assert.deepEqual(shown, ["A", "B", ""], "and both messages are read once each");
+});
+
 test("a stopped driver queues without arming a drain", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { driver, regions } = driverUnderTest();
@@ -178,6 +243,45 @@ test("a stopped driver queues without arming a drain", (t) => {
   driver.start();
   t.mock.timers.tick(1000);
   assert.deepEqual(regions(), ["C", ""], "and what arrived in between is not lost");
+});
+
+// The hold a stop interrupted is not resumed where it left off: the message
+// spent that time on screen unheard, and the restart gives it a full one.
+test("a message showing when the driver stops is held afresh from the restart", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest();
+
+  driver.announce("A");
+  driver.announce("B");
+  t.mock.timers.tick(500);
+  driver.stop();
+
+  t.mock.timers.tick(5000);
+  assert.deepEqual(regions(), ["A", ""], "the cancelled drain does not fire while stopped");
+
+  driver.start();
+  t.mock.timers.tick(999);
+  assert.deepEqual(regions(), ["A", ""], "a full hold, not the 500 ms that were left");
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["B", ""]);
+});
+
+test("clear does not start a stopped driver", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest();
+
+  driver.announce("A");
+  driver.stop();
+  driver.clear();
+  assert.deepEqual(regions(), ["", ""]);
+
+  driver.announce("B");
+  t.mock.timers.tick(5000);
+  assert.deepEqual(regions(), ["B", ""], "painted, but there is still no host to drain it");
+
+  driver.start();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
 });
 
 test("start arms nothing when no message is showing", (t) => {
@@ -231,6 +335,23 @@ test("a changed clearAfterMs keeps the queue and applies from the next drain", (
   assert.deepEqual(shown, ["A", "B", "C", ""], "all three painted once each, in order");
 });
 
+// A hold changed while the host is away still reaches the one queue, and the
+// drain that start arms is the first one that can take it.
+test("a hold changed while the driver is stopped applies when it starts", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest();
+
+  driver.announce("A");
+  driver.stop();
+  driver.setClearAfterMs(200);
+  driver.start();
+
+  t.mock.timers.tick(199);
+  assert.deepEqual(regions(), ["A", ""]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["", ""], "the new 200 ms, not the 1000 it was queued under");
+});
+
 // A message that brought its own hold does not take the queue's at all, so a
 // changed clearAfterMs reaches the messages that have none and no others.
 test("a changed clearAfterMs leaves a message's own hold alone", (t) => {
@@ -270,6 +391,44 @@ test("an assertive message keeps its own hold when it overtakes", (t) => {
   t.mock.timers.tick(1);
   assert.deepEqual(regions(), ["B", ""], "and then the polite one it overtook");
 
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
+});
+
+// A waiting status is superseded in place, so the value in between never
+// reaches a region: the user hears the latest one, in the slot's turn.
+test("a status superseded while waiting is never painted", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, painted, regions } = driverUnderTest();
+
+  driver.announce("Uploading");
+  driver.announce("1 of 3 uploaded", { replaces: "upload" });
+  driver.announce("2 of 3 uploaded", { replaces: "upload" });
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["2 of 3 uploaded", ""], "the latest value, in the slot's place");
+  t.mock.timers.tick(1000);
+  assert.deepEqual(regions(), ["", ""]);
+
+  const shown = painted
+    .map(([polite]) => polite)
+    .filter((text, index, all) => text !== all[index - 1]);
+  assert.deepEqual(shown, ["Uploading", "2 of 3 uploaded", ""]);
+});
+
+// What is showing is not a slot: it keeps its hold, and the newer value waits
+// behind it like any other message.
+test("a status showing in the region keeps its hold against a newer value", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, regions } = driverUnderTest();
+
+  driver.announce("1 of 3 uploaded", { replaces: "upload" });
+  driver.announce("2 of 3 uploaded", { replaces: "upload" });
+
+  t.mock.timers.tick(999);
+  assert.deepEqual(regions(), ["1 of 3 uploaded", ""], "not cut short by the fresher value");
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["2 of 3 uploaded", ""]);
   t.mock.timers.tick(1000);
   assert.deepEqual(regions(), ["", ""]);
 });
@@ -337,6 +496,24 @@ test("a message cleared before its turn is never reported", (t) => {
 
   t.mock.timers.tick(5000);
   assert.deepEqual(delivered, ["A"], "B was dropped with the drain that would have shown it");
+});
+
+// A superseded value is dropped where it waited, so a reporter never names a
+// number the region did not show.
+test("a superseded status is not reported, and the fresher one is", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const delivered: string[] = [];
+  const { driver } = driverUnderTest({ onDeliver: (a) => delivered.push(a.message) });
+
+  driver.announce("Uploading");
+  driver.announce("1 of 3 uploaded", { replaces: "upload" });
+  driver.announce("2 of 3 uploaded", { replaces: "upload" });
+  assert.deepEqual(delivered, ["Uploading"]);
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(delivered, ["Uploading", "2 of 3 uploaded"]);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(delivered, ["Uploading", "2 of 3 uploaded"], "one report per message");
 });
 
 test("a stopped driver reports nothing until it is started again", (t) => {
