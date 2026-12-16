@@ -43,6 +43,25 @@ test("the same message twice is made distinct so it is announced twice", () => {
   assert.equal(second.text.replace(/\u200b/g, ""), "3 results");
 });
 
+// The comparison a region makes is against the text it is holding, not against
+// every text it has held, so the third of three identical messages is a change
+// by going back to the plain text.
+test("a third identical message is made distinct from the second, not the first", () => {
+  const announcer = new Announcer();
+  announcer.announce("3 results").announce("3 results").announce("3 results");
+
+  const texts = [announcer.current!.text, ...announcer.waiting.map((a) => a.text)];
+  assert.deepEqual(texts, ["3 results", "3 results\u200b", "3 results"]);
+  for (let i = 1; i < texts.length; i++) {
+    assert.notEqual(texts[i], texts[i - 1], "each one is a change from the one before");
+  }
+  assert.deepEqual(
+    texts.map((text) => text.replace(/\u200b/g, "")),
+    ["3 results", "3 results", "3 results"],
+    "and the message heard is the same one three times",
+  );
+});
+
 test("deduplication can be switched off for a caller who handles it", () => {
   const announcer = new Announcer({ deduplicate: false });
   announcer.announce("3 results");
@@ -230,6 +249,29 @@ test("reporting carries on after a report that threw", (t) => {
   assert.equal(scheduled.length, 1, "and only the failed one is rethrown");
 });
 
+// A reporter that announces is the one way back into the queue from inside it.
+// The message is current before the callback runs, so the follow-up is queued
+// behind it rather than taking the turn of the message being reported.
+test("an onDeliver that announces queues behind the message it was given", () => {
+  const log: string[] = [];
+  const announcer: Announcer = new Announcer({
+    onDeliver: (a) => {
+      log.push(a.message);
+      if (a.message === "A") announcer.announce("A was announced");
+    },
+  });
+
+  announcer.announce("A");
+  assert.equal(announcer.current?.message, "A", "what is showing is not displaced");
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["A was announced"],
+  );
+
+  assert.equal(announcer.advance()?.message, "A was announced");
+  assert.deepEqual(log, ["A", "A was announced"], "each of them reported once");
+});
+
 // One hold does not fit both "Saved" and a three-sentence error.
 test("a message can carry its own hold", () => {
   const announcer = new Announcer();
@@ -272,6 +314,21 @@ test("a per-message hold no timer can keep is refused, naming holdMs", () => {
     );
   }
   assert.equal(announcer.current, null, "and the refused message was not queued");
+});
+
+// The value is checked where it is written, before the message is looked at: a
+// hold of zero is a mistake whether or not the text turns out to be blank, and
+// a caller who only hears about it for non-empty text hears about it later.
+test("an impossible hold is refused even on a message that would be ignored", () => {
+  const announcer = new Announcer();
+
+  assert.throws(
+    () => announcer.announce("   ", { holdMs: 0 }),
+    (error: unknown) => error instanceof RangeError && error.message.includes("holdMs"),
+  );
+
+  assert.equal(announcer.current, null, "and the blank message is still not queued");
+  assert.deepEqual(announcer.waiting, []);
 });
 
 test("the per-message holds a timer can keep are accepted, up to the edge", () => {
@@ -374,6 +431,92 @@ test("a slot is per politeness as well as per key", () => {
   );
 });
 
+// An assertive slot keeps the place assertive messages are given, so a fresher
+// alert does not fall in behind the polite ones its predecessor overtook.
+test("an assertive slot keeps its place ahead of the waiting polite ones", () => {
+  const announcer = new Announcer();
+  announcer.announce("Holding");
+  announcer.announce("A");
+  announcer.announce("Upload failed", { politeness: "assertive", replaces: "upload" });
+  announcer.announce("B");
+  announcer.announce("Upload failed again", {
+    politeness: "assertive",
+    replaces: "upload",
+  });
+
+  assert.deepEqual(
+    announcer.waiting.map((a) => [a.politeness, a.message]),
+    [
+      ["assertive", "Upload failed again"],
+      ["polite", "A"],
+      ["polite", "B"],
+    ],
+  );
+});
+
+// Keeping the position means keeping it as it is now, which includes having
+// been overtaken: a fresher count does not get back ahead of an assertive
+// message that passed the value it replaces.
+test("a slot an assertive message overtook stays behind it", () => {
+  const announcer = new Announcer();
+  announcer.announce("Holding");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("Payment declined", "assertive");
+  announcer.announce("2 of 2 uploaded", { replaces: "upload" });
+
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["Payment declined", "2 of 2 uploaded"],
+  );
+});
+
+// A blank message is ignored completely, and that includes the key it names:
+// emptying the slot for a message nobody can hear would lose the number that
+// was waiting there.
+test("a blank message neither takes a slot nor empties it", () => {
+  const announcer = new Announcer();
+  announcer.announce("Uploading");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("   ", { replaces: "upload" });
+
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["1 of 2 uploaded"],
+  );
+});
+
+// clear() drops the waiting message, slot and all, so the next value under that
+// key has nothing to replace.
+test("clearing takes the slot with the rest of the queue", () => {
+  const announcer = new Announcer();
+  announcer.announce("Uploading");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.clear();
+  announcer.announce("2 of 2 uploaded", { replaces: "upload" });
+
+  assert.equal(
+    announcer.current?.message,
+    "2 of 2 uploaded",
+    "an empty queue has no slot to take, so the value is current at once",
+  );
+  assert.deepEqual(announcer.waiting, []);
+});
+
+// The superseded value was made distinct when it was queued, so the one that
+// takes its place is compared against that text. A counter that repeats a
+// value is still a change to the region, which is all the region needs.
+test("a value that supersedes an identical one is still a change", () => {
+  const announcer = new Announcer();
+  announcer.announce("Uploading");
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+  announcer.announce("1 of 2 uploaded", { replaces: "upload" });
+
+  const waiting = announcer.waiting[0]!;
+  assert.equal(waiting.message, "1 of 2 uploaded", "the message is the same one");
+  assert.notEqual(waiting.text, waiting.message, "the text it reaches the DOM as is not");
+  assert.equal(waiting.text.replace(/\u200b/g, ""), "1 of 2 uploaded");
+});
+
 test("a replaced message is never reported as delivered", () => {
   const log: string[] = [];
   const announcer = new Announcer({ onDeliver: (a) => log.push(a.message) });
@@ -428,6 +571,20 @@ test("a refused hold leaves the one in use alone", () => {
   const announcer = new Announcer({ clearAfterMs: 50 });
   assert.throws(() => announcer.setClearAfterMs(0), RangeError);
   assert.equal(announcer.clearAfterMs, 50);
+});
+
+// A changed hold reaches the messages that have none, and a message that is
+// already waiting with its own keeps it: the option and the per-message value
+// are not the same setting.
+test("a changed hold does not reach a message that brought its own", () => {
+  const announcer = new Announcer();
+  announcer.announce("Saved");
+  announcer.announce("Long", { holdMs: 4000 });
+  announcer.setClearAfterMs(100);
+
+  assert.equal(announcer.clearAfterMs, 100);
+  assert.equal(announcer.waiting[0]?.holdMs, 4000, "queued with its own, and still has it");
+  assert.equal(announcer.current?.holdMs, undefined, "and this one still takes the queue's");
 });
 
 test("the hook refuses an impossible hold at render", () => {
