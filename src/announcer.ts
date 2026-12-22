@@ -120,6 +120,36 @@ function checkHold(option: string, ms: number): number {
 }
 
 /**
+ * Refuse a politeness no region shows.
+ *
+ * A host paints two regions, the polite one and the assertive one, so a
+ * misspelled `assertve` — or any value arriving from untyped JavaScript — is a
+ * message that is queued, becomes current, is reported as delivered and reaches
+ * neither region, all while holding the queue for a full hold. Like a hold, it
+ * is refused where it is written: where it is used there is nothing left to
+ * tell anyone about.
+ */
+function checkPoliteness(politeness: unknown): Politeness {
+  if (politeness === undefined) return "polite";
+  if (politeness !== "polite" && politeness !== "assertive") {
+    const given =
+      typeof politeness === "string"
+        ? `"${politeness}"`
+        : Object.prototype.toString.call(politeness);
+    throw new RangeError(`politeness must be "polite" or "assertive", not ${given}`);
+  }
+  return politeness;
+}
+
+/** A message that is not a string names itself, rather than `trim`. */
+function checkMessage(message: unknown): string {
+  if (typeof message !== "string") {
+    throw new TypeError(`message must be a string, not ${typeof message}`);
+  }
+  return message;
+}
+
+/**
  * A queue that hands out one announcement at a time.
  *
  * Messages are not merged and not dropped: each one is delivered, in order
@@ -184,7 +214,9 @@ export class Announcer {
    *
    * The second argument is a politeness, or an object carrying a politeness, a
    * `holdMs` for this message alone — bounded like the queue default, and
-   * refused here rather than at the timer — and a `replaces` key.
+   * refused here rather than at the timer — and a `replaces` key. A politeness
+   * other than `polite` or `assertive` is refused here too, before the message
+   * is looked at, because there is no region such a message could reach.
    *
    * A message with a `replaces` key takes the place of the one still waiting
    * under the same key and politeness, keeping that one's position, so a status
@@ -198,12 +230,12 @@ export class Announcer {
   announce(message: string, options: Politeness | AnnounceOptions = {}): this {
     const settings: AnnounceOptions =
       typeof options === "string" ? { politeness: options } : options;
-    const politeness = settings.politeness ?? "polite";
+    const politeness = checkPoliteness(settings.politeness);
     const holdMs =
       settings.holdMs === undefined ? undefined : checkHold("holdMs", settings.holdMs);
     const replaces = settings.replaces;
 
-    const trimmed = message.trim();
+    const trimmed = checkMessage(message).trim();
     if (trimmed === "") return this;
 
     const announcement: Announcement = {

@@ -9,6 +9,7 @@ import {
   useAnnouncer,
   VISUALLY_HIDDEN,
   type Announcement,
+  type Politeness,
 } from "../src/index.ts";
 
 // Two messages written in the same frame become one: the region's text is
@@ -348,6 +349,90 @@ test("a refused per-message hold leaves what is queued alone", () => {
 
   assert.equal(announcer.current?.message, "Saved", "what is showing is untouched");
   assert.deepEqual(announcer.waiting, [], "and the refused message is nowhere");
+});
+
+// A host paints the polite region and the assertive one and no others, so a
+// misspelled politeness is a message that is queued, becomes current, is
+// reported as delivered and reaches no region at all, while holding the queue
+// for a full hold.
+test("a politeness no region shows is refused, naming it and the value", () => {
+  const announcer = new Announcer();
+
+  assert.throws(
+    () => announcer.announce("Saved", "assertve" as unknown as Politeness),
+    (error: unknown) =>
+      error instanceof RangeError &&
+      error.message.includes("politeness") &&
+      error.message.includes("assertve"),
+  );
+
+  assert.equal(announcer.current, null, "and the refused message was not queued");
+  assert.deepEqual(announcer.waiting, []);
+});
+
+// Untyped JavaScript hands over whatever it has, which is not always a string.
+test("a politeness that is not a string is refused as well", () => {
+  const announcer = new Announcer();
+
+  assert.throws(
+    () => announcer.announce("Saved", { politeness: {} as unknown as Politeness }),
+    (error: unknown) => error instanceof RangeError && error.message.includes("politeness"),
+  );
+
+  assert.equal(announcer.current, null);
+  assert.deepEqual(announcer.waiting, []);
+});
+
+// Checked where it is written, before the message is looked at: the politeness
+// is a mistake whether or not the text turns out to be blank.
+test("an unknown politeness is refused even on a message that would be ignored", () => {
+  const announcer = new Announcer();
+
+  assert.throws(
+    () => announcer.announce("   ", { politeness: "Assertive" as unknown as Politeness }),
+    (error: unknown) => error instanceof RangeError && error.message.includes("politeness"),
+  );
+
+  assert.equal(announcer.current, null, "and the blank message is still not queued");
+  assert.deepEqual(announcer.waiting, []);
+});
+
+test("a refused politeness leaves what is queued alone", () => {
+  const announcer = new Announcer();
+  announcer.announce("Saved");
+  announcer.announce("Sent");
+
+  assert.throws(
+    () => announcer.announce("Payment declined", "asertive" as unknown as Politeness),
+    RangeError,
+  );
+
+  assert.equal(announcer.current?.message, "Saved", "what is showing is untouched");
+  assert.deepEqual(
+    announcer.waiting.map((a) => a.message),
+    ["Sent"],
+    "and the refused message is nowhere",
+  );
+});
+
+test("no politeness at all is still polite", () => {
+  const announcer = new Announcer();
+  announcer.announce("Saved", { politeness: undefined });
+  assert.equal(announcer.current?.politeness, "polite");
+});
+
+// Without the check this is a "trim is not a function" from inside the queue,
+// which names neither the argument nor what was wrong with it.
+test("a message that is not a string is refused, naming message", () => {
+  const announcer = new Announcer();
+
+  assert.throws(
+    () => announcer.announce(3 as unknown as string),
+    (error: unknown) => error instanceof TypeError && error.message.includes("message"),
+  );
+
+  assert.equal(announcer.current, null);
+  assert.deepEqual(announcer.waiting, []);
 });
 
 // A counter that announces every step queues every step, and the number read
