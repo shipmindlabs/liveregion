@@ -103,7 +103,9 @@ announce("The card was declined. Try another. Nothing was charged.", {
 A message with a `holdMs` is held for that long and the next one is held for the
 queue's `clearAfterMs` again. The same bounds and the same `RangeError` apply —
 a finite 1 to `MAX_CLEAR_MS`, refused where the value is given — so a `holdMs`
-of zero throws rather than clearing the region in the same tick.
+of zero throws rather than clearing the region in the same tick. An unknown
+politeness is refused where it is given, like a hold, rather than queued as a
+message neither region shows.
 
 ## A status that supersedes itself
 

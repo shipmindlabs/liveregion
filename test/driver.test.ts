@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { Announcer, type QueueOptions } from "../src/announcer.ts";
+import { Announcer, type Politeness, type QueueOptions } from "../src/announcer.ts";
 import { Driver } from "../src/driver.ts";
 
 function driverUnderTest(options: QueueOptions = {}) {
@@ -447,6 +447,33 @@ test("a hold no timer can keep is refused mid-drain, without disturbing it", (t)
   assert.deepEqual(regions(), ["Saved", ""], "and the driver takes messages again");
   t.mock.timers.tick(1000);
   assert.deepEqual(regions(), ["", ""]);
+});
+
+// A politeness neither region shows used to hold the queue for a full hold with
+// both regions blank, so the next real message waited behind nothing.
+test("a refused announce arms no drain and paints nothing", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, painted, regions } = driverUnderTest();
+
+  assert.throws(
+    () => driver.announce("Payment declined", "assertve" as unknown as Politeness),
+    RangeError,
+  );
+  assert.equal(painted.length, 0, "the refusal reaches neither region");
+
+  t.mock.timers.tick(900);
+  assert.equal(painted.length, 0);
+  driver.announce("Saved");
+  assert.deepEqual(regions(), ["Saved", ""], "shown at once, with nothing ahead of it");
+
+  t.mock.timers.tick(999);
+  assert.deepEqual(
+    regions(),
+    ["Saved", ""],
+    "still painted at 1899 ms: no drain was armed at 0",
+  );
+  t.mock.timers.tick(1);
+  assert.deepEqual(regions(), ["", ""], "cleared after its own full hold");
 });
 
 test("a refused clearAfterMs leaves the drains on the hold in use", (t) => {
